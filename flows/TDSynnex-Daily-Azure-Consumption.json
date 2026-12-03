@@ -1,0 +1,423 @@
+{
+  "name": "f4db7599-4d31-8ed6-61e8-5b2ddf6cb7af",
+  "id": "/providers/Microsoft.Flow/environments/[REDACTED_ENVIRONMENT_ID]/flows/f4db7599-4d31-8ed6-61e8-5b2ddf6cb7af",
+  "type": "Microsoft.Flow/environments/flows",
+  "properties": {
+    "apiId": "/providers/Microsoft.PowerApps/apis/shared_logicflows",
+    "displayName": "Daily Scheduled - Get Azure Subscription from TD Synnex",
+    "userType": "Owner",
+    "definition": {
+      "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+      "contentVersion": "1.0.0.0",
+      "parameters": {
+        "$authentication": {
+          "defaultValue": {},
+          "type": "SecureObject"
+        },
+        "$connections": {
+          "defaultValue": {},
+          "type": "Object"
+        },
+        "TD Synnex Client ID (imd_tdsynnexclientid)": {
+          "defaultValue": "[REDACTED_CLIENT_ID]",
+          "type": "String",
+          "metadata": {
+            "schemaName": "imd_tdsynnexclientid"
+          }
+        },
+        "TD Synnex Client Secret Value (imd_tdsynnexclientsecretvalue)": {
+          "defaultValue": "[REDACTED_CLIENT_SECRET]",
+          "type": "String",
+          "metadata": {
+            "schemaName": "imd_tdsynnexclientsecretvalue"
+          }
+        },
+        "TD Synnex Api Base URL (without /) (imd_tdsynnexapibaseurlwithout)": {
+          "defaultValue": "https://api-uat.us.tdsynnex.com",
+          "type": "String",
+          "metadata": {
+            "schemaName": "imd_tdsynnexapibaseurlwithout"
+          }
+        }
+      },
+      "triggers": {
+        "Recurrence": {
+          "recurrence": {
+            "frequency": "Day",
+            "interval": 1,
+            "timeZone": "Pacific Standard Time",
+            "startTime": "2026-07-31T01:00:00Z",
+            "schedule": {
+              "hours": [
+                "1"
+              ]
+            }
+          },
+          "evaluatedRecurrence": {
+            "frequency": "Day",
+            "interval": 1,
+            "timeZone": "Pacific Standard Time",
+            "startTime": "2026-07-31T01:00:00Z",
+            "schedule": {
+              "hours": [
+                "1"
+              ]
+            }
+          },
+          "metadata": {
+            "operationMetadataId": "4fa155c3-412c-4797-a3f5-b1185481773b"
+          },
+          "type": "Recurrence"
+        }
+      },
+      "actions": {
+        "Scope_-_Try": {
+          "actions": {
+            "Compose_-_TargetDate": {
+              "metadata": {
+                "operationMetadataId": "857a4cae-77cc-44de-a014-8a5938db672a"
+              },
+              "type": "Compose",
+              "inputs": "@addDays(utcNow(), -1, 'yyyy-MM-dd')"
+            },
+            "Compose_-_TargetDate_End": {
+              "runAfter": {
+                "Compose_-_TargetDate": [
+                  "Succeeded"
+                ]
+              },
+              "metadata": {
+                "operationMetadataId": "5a2a8f48-27c3-45ff-899f-a41b85503c6d"
+              },
+              "type": "Compose",
+              "inputs": "@formatDateTime(utcNow(), 'yyyy-MM-dd')"
+            },
+            "Get_Access_Token": {
+              "runAfter": {
+                "Compose_-_TargetDate_End": [
+                  "Succeeded"
+                ]
+              },
+              "metadata": {
+                "operationMetadataId": "c7ef8d54-6d5a-45a1-9eb2-253aff9cfe0f"
+              },
+              "type": "Http",
+              "inputs": {
+                "uri": "https://sso.us.tdsynnex.com/oauth2/v1/token",
+                "method": "POST",
+                "headers": {
+                  "Content-Type": "application/x-www-form-urlencoded"
+                },
+                "body": "grant_type=client_credentials&client_id=@{parameters('TD Synnex Client ID (imd_tdsynnexclientid)')}&client_secret=@{parameters('TD Synnex Client Secret Value (imd_tdsynnexclientsecretvalue)')}"
+              }
+            },
+            "Parse_Token": {
+              "runAfter": {
+                "Get_Access_Token": [
+                  "Succeeded"
+                ]
+              },
+              "metadata": {
+                "operationMetadataId": "1fbbbc27-a7eb-47de-b6a9-475b07748244"
+              },
+              "type": "ParseJson",
+              "inputs": {
+                "content": "@body('Get_Access_Token')",
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "access_token": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            },
+            "Get_Azure_Consumption": {
+              "runAfter": {
+                "Parse_Token": [
+                  "Succeeded"
+                ]
+              },
+              "metadata": {
+                "operationMetadataId": "5c72c2a7-c7c2-4f4b-866c-d52d1489de32"
+              },
+              "type": "Http",
+              "inputs": {
+                "uri": "@{parameters('TD Synnex Api Base URL (without /) (imd_tdsynnexapibaseurlwithout)')}/api/v1/cloud/consumption/azure/summary?startDate=@{outputs('Compose_-_TargetDate')}&endDate=@{outputs('Compose_-_TargetDate_End')}",
+                "method": "GET",
+                "headers": {
+                  "Authorization": "Bearer @{body('Parse_Token')?['access_token']}",
+                  "Accept": "application/json"
+                }
+              }
+            },
+            "Parse_Consumption_Data": {
+              "runAfter": {
+                "Get_Azure_Consumption": [
+                  "Succeeded"
+                ]
+              },
+              "metadata": {
+                "operationMetadataId": "c01a595e-fcaf-4845-9281-c3b9e8e4304a"
+              },
+              "type": "ParseJson",
+              "inputs": {
+                "content": "@body('Get_Azure_Consumption')",
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "records": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "extMsrp": {
+                                "type": [
+                                  "number",
+                                  "null"
+                                ]
+                              },
+                              "subscriptionId": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "meterId": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "customerId": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "resourceName": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "usageDate": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "Filter_array": {
+              "runAfter": {
+                "Parse_Consumption_Data": [
+                  "Succeeded"
+                ]
+              },
+              "metadata": {
+                "operationMetadataId": "54f8d8ab-7b7e-4520-be26-5e8996f8048d"
+              },
+              "type": "Query",
+              "inputs": {
+                "from": "@body('Parse_Consumption_Data')?['data']?['records']",
+                "where": "@equals(item()?['usageDate'],outputs('Compose_-_TargetDate'))"
+              }
+            },
+            "List_Active_Usage_Subscriptions": {
+              "runAfter": {
+                "Filter_array": [
+                  "Succeeded"
+                ]
+              },
+              "metadata": {
+                "operationMetadataId": "618a8f75-8b1b-402b-84d5-76fc418f63e1"
+              },
+              "type": "OpenApiConnection",
+              "inputs": {
+                "parameters": {
+                  "entityName": "imd_productlicenses",
+                  "$filter": "imd_billingmodel eq 176160001 and imd_tdsstatus eq 'Activated' and statecode eq 0"
+                },
+                "host": {
+                  "apiId": "/providers/Microsoft.PowerApps/apis/shared_commondataserviceforapps",
+                  "connectionName": "shared_commondataserviceforapps",
+                  "operationId": "ListRecords"
+                },
+                "authentication": "@parameters('$authentication')"
+              }
+            },
+            "Apply_to_each_Subscription": {
+              "foreach": "@outputs('List_Active_Usage_Subscriptions')?['body/value']",
+              "actions": {
+                "Filter_Matching_Consumption": {
+                  "metadata": {
+                    "operationMetadataId": "5abf42e4-907f-4fe0-ab19-5aa82eca8270"
+                  },
+                  "type": "Query",
+                  "inputs": {
+                    "from": "@body('Filter_array')",
+                    "where": "@equals(toLower(string(item()?['subscriptionId'])),toLower(string(items('Apply_to_each_Subscription')?['imd_vendorsubscriptionid'])))"
+                  }
+                },
+                "Apply_to_each_Consumption_Record": {
+                  "foreach": "@body('Filter_Matching_Consumption')",
+                  "actions": {
+                    "Check_For_Existing_Consumption": {
+                      "type": "OpenApiConnection",
+                      "inputs": {
+                        "parameters": {
+                          "entityName": "imd_azuresubscriptionusages",
+                          "$filter": "imd_subscriptionid eq '@{toLower(string(items('Apply_to_each_Consumption_Record')?['subscriptionId']))}' and imd_meterid eq '@{items('Apply_to_each_Consumption_Record')?['meterId']}' and imd_resourcename eq '@{items('Apply_to_each_Consumption_Record')?['resourceName']}' and imd_usagedate eq '@{items('Apply_to_each_Consumption_Record')?['usageDate']}' and imd_customerid eq '@{items('Apply_to_each_Consumption_Record')?['customerId']}'",
+                          "$top": 1
+                        },
+                        "host": {
+                          "apiId": "/providers/Microsoft.PowerApps/apis/shared_commondataserviceforapps",
+                          "connectionName": "shared_commondataserviceforapps",
+                          "operationId": "ListRecords"
+                        },
+                        "authentication": "@parameters('$authentication')"
+                      }
+                    },
+                    "Condition_-_Is_Duplicate_Consumption": {
+                      "actions": {
+                        "Add_a_new_row": {
+                          "metadata": {
+                            "operationMetadataId": "c0ec1f37-0c85-4a9d-b651-615908ef463a"
+                          },
+                          "type": "OpenApiConnection",
+                          "inputs": {
+                            "parameters": {
+                              "entityName": "imd_azuresubscriptionusages",
+                              "item/imd_name": "Consumption - @{items('Apply_to_each_Consumption_Record')?['resourceName']} - @{items('Apply_to_each_Consumption_Record')?['usageDate']}",
+                              "item/imd_customerid": "@items('Apply_to_each_Consumption_Record')?['customerId']",
+                              "item/imd_extmsrp": "@items('Apply_to_each_Consumption_Record')?['extMsrp']",
+                              "item/imd_meterid": "@items('Apply_to_each_Consumption_Record')?['meterId']",
+                              "item/imd_resourcename": "@items('Apply_to_each_Consumption_Record')?['resourceName']",
+                              "item/imd_Subscription@odata.bind": "imd_productlicenses(@{items('Apply_to_each_Subscription')?['imd_productlicenseid']})",
+                              "item/imd_subscriptionid": "@items('Apply_to_each_Consumption_Record')?['subscriptionId']",
+                              "item/imd_usagedate": "@items('Apply_to_each_Consumption_Record')?['usageDate']"
+                            },
+                            "host": {
+                              "apiId": "/providers/Microsoft.PowerApps/apis/shared_commondataserviceforapps",
+                              "connectionName": "shared_commondataserviceforapps",
+                              "operationId": "CreateRecord"
+                            },
+                            "authentication": "@parameters('$authentication')"
+                          }
+                        }
+                      },
+                      "runAfter": {
+                        "Check_For_Existing_Consumption": [
+                          "Succeeded"
+                        ]
+                      },
+                      "else": {
+                        "actions": {}
+                      },
+                      "expression": {
+                        "and": [
+                          {
+                            "equals": [
+                              "@length(outputs('Check_For_Existing_Consumption')?['body/value'])",
+                              0
+                            ]
+                          }
+                        ]
+                      },
+                      "type": "If"
+                    }
+                  },
+                  "runAfter": {
+                    "Filter_Matching_Consumption": [
+                      "Succeeded"
+                    ]
+                  },
+                  "metadata": {
+                    "operationMetadataId": "974028d5-097c-47e8-9ba9-8f86660ab23d"
+                  },
+                  "type": "Foreach"
+                }
+              },
+              "runAfter": {
+                "List_Active_Usage_Subscriptions": [
+                  "Succeeded"
+                ]
+              },
+              "metadata": {
+                "operationMetadataId": "5f994c85-d0a3-4219-8c94-15be4cc0e306"
+              },
+              "type": "Foreach"
+            }
+          },
+          "runAfter": {},
+          "type": "Scope"
+        },
+        "Scope_-_Catch": {
+          "actions": {
+            "Run_a_Child_Flow": {
+              "type": "Workflow",
+              "inputs": {
+                "host": {
+                  "workflowReferenceName": "[REDACTED_CHILD_WORKFLOW_ID]"
+                },
+                "body": {
+                  "text": "@workflow()?['tags']?['flowDisplayName']",
+                  "text_1": "@concat('https://us.flow.microsoft.com/manage/environments/', workflow()?['tags']['environmentName'], '/flows/', workflow()?['name'], '/runs/', workflow()?['run']['name'])",
+                  "text_2": "@string(result('Scope_-_Try'))"
+                }
+              }
+            },
+            "Terminate": {
+              "runAfter": {
+                "Run_a_Child_Flow": [
+                  "Succeeded"
+                ]
+              },
+              "metadata": {
+                "operationMetadataId": "47c0cb19-7246-49cd-a32f-47a0c5913d06"
+              },
+              "type": "Terminate",
+              "inputs": {
+                "runStatus": "Failed"
+              }
+            }
+          },
+          "runAfter": {
+            "Scope_-_Try": [
+              "TimedOut",
+              "Skipped",
+              "Failed"
+            ]
+          },
+          "metadata": {
+            "operationMetadataId": "7f975374-667e-4032-8aa8-071befc84dad"
+          },
+          "type": "Scope"
+        }
+      }
+    },
+    "state": "Started",
+    "sharingType": "CommonDataService",
+    "connectionReferences": {
+      "shared_commondataserviceforapps": {
+        "connectionName": "[REDACTED_CONNECTION_NAME]",
+        "connectionReferenceLogicalName": "new_sharedcommondataserviceforapps_4d527",
+        "source": "Embedded",
+        "id": "/providers/Microsoft.PowerApps/apis/shared_commondataserviceforapps",
+        "tier": "Premium"
+      }
+    }
+  }
+}

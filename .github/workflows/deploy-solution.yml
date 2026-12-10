@@ -1,0 +1,137 @@
+# solution pipeline: export from dev, check, build managed, import to test, then prod behind a manual approval
+# secrets: PP_DEV_URL, PP_TEST_URL, PP_PROD_URL, PP_APP_ID, PP_CLIENT_SECRET, PP_TENANT_ID
+# the deployment settings files were hand-written - generate the real connection entries with pac solution create-settings
+
+name: Deploy ImperiumHourly solution
+
+on:
+  # manual runs only for now, until the first runs are green
+  workflow_dispatch:
+
+env:
+  SOLUTION_NAME: ImperiumHourly
+
+jobs:
+  build:
+    name: Export, check and build managed solution
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Power Platform tools
+        uses: microsoft/powerplatform-actions/actions-install@v1
+
+      - name: Who am I (DEV)
+        uses: microsoft/powerplatform-actions/who-am-i@v1
+        with:
+          environment-url: ${{ secrets.PP_DEV_URL }}
+          app-id: ${{ secrets.PP_APP_ID }}
+          client-secret: ${{ secrets.PP_CLIENT_SECRET }}
+          tenant-id: ${{ secrets.PP_TENANT_ID }}
+
+      - name: Export solution (unmanaged, from DEV)
+        uses: microsoft/powerplatform-actions/export-solution@v1
+        with:
+          environment-url: ${{ secrets.PP_DEV_URL }}
+          app-id: ${{ secrets.PP_APP_ID }}
+          client-secret: ${{ secrets.PP_CLIENT_SECRET }}
+          tenant-id: ${{ secrets.PP_TENANT_ID }}
+          solution-name: ${{ env.SOLUTION_NAME }}
+          solution-output-file: out/exported/${{ env.SOLUTION_NAME }}.zip
+          managed: false
+
+      - name: Unpack solution
+        uses: microsoft/powerplatform-actions/unpack-solution@v1
+        with:
+          solution-file: out/exported/${{ env.SOLUTION_NAME }}.zip
+          solution-folder: solution/${{ env.SOLUTION_NAME }}
+          solution-type: Unmanaged
+          overwrite-files: true
+
+      - name: Solution checker
+        uses: microsoft/powerplatform-actions/check-solution@v1
+        with:
+          environment-url: ${{ secrets.PP_DEV_URL }}
+          app-id: ${{ secrets.PP_APP_ID }}
+          client-secret: ${{ secrets.PP_CLIENT_SECRET }}
+          tenant-id: ${{ secrets.PP_TENANT_ID }}
+          path: out/exported/${{ env.SOLUTION_NAME }}.zip
+          fail-on-analysis-error: true
+
+      - name: Pack managed solution
+        uses: microsoft/powerplatform-actions/pack-solution@v1
+        with:
+          solution-folder: solution/${{ env.SOLUTION_NAME }}
+          solution-output-file: out/managed/${{ env.SOLUTION_NAME }}_managed.zip
+          solution-type: Managed
+
+      - name: Upload managed solution artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: managed-solution
+          path: out/managed/${{ env.SOLUTION_NAME }}_managed.zip
+
+  deploy-test:
+    name: Deploy to TEST
+    runs-on: ubuntu-latest
+    needs: build
+    environment: test
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download managed solution artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: managed-solution
+          path: out/managed
+
+      - name: Install Power Platform tools
+        uses: microsoft/powerplatform-actions/actions-install@v1
+
+      # the test settings file points the TD Synnex API at the UAT endpoint
+      - name: Import solution to TEST
+        uses: microsoft/powerplatform-actions/import-solution@v1
+        with:
+          environment-url: ${{ secrets.PP_TEST_URL }}
+          app-id: ${{ secrets.PP_APP_ID }}
+          client-secret: ${{ secrets.PP_CLIENT_SECRET }}
+          tenant-id: ${{ secrets.PP_TENANT_ID }}
+          solution-file: out/managed/${{ env.SOLUTION_NAME }}_managed.zip
+          activate-plugins: true
+          publish-changes: true
+          use-deployment-settings-file: true
+          deployment-settings-file: deploymentSettings.test.json
+
+  deploy-prod:
+    name: Deploy to PROD
+    runs-on: ubuntu-latest
+    needs: deploy-test
+    # nothing reaches prod until a person approves the run
+    environment: production
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download managed solution artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: managed-solution
+          path: out/managed
+
+      - name: Install Power Platform tools
+        uses: microsoft/powerplatform-actions/actions-install@v1
+
+      - name: Import solution to PROD
+        uses: microsoft/powerplatform-actions/import-solution@v1
+        with:
+          environment-url: ${{ secrets.PP_PROD_URL }}
+          app-id: ${{ secrets.PP_APP_ID }}
+          client-secret: ${{ secrets.PP_CLIENT_SECRET }}
+          tenant-id: ${{ secrets.PP_TENANT_ID }}
+          solution-file: out/managed/${{ env.SOLUTION_NAME }}_managed.zip
+          activate-plugins: true
+          publish-changes: true
+          use-deployment-settings-file: true
+          deployment-settings-file: deploymentSettings.prod.json

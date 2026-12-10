@@ -1,0 +1,27 @@
+<fetch version="1.0" output-format="xml-platform" mapping="logical" distinct="false" page="1" paging-cookie="" count="5000">
+  <!-- approved time entries across the chain, joined through the user project -->
+  <entity name="imd_timeentry">
+    <attribute name="imd_timeentryid" />
+    <attribute name="imd_userproject" />
+    <attribute name="imd_entrystatus" />
+    <attribute name="imd_hour" />
+    <attribute name="imd_phase" />
+    <filter type="and">
+      <condition attribute="imd_entrystatus" operator="eq" value="176160000" />
+    </filter>
+    <link-entity name="imd_userproject" from="imd_userprojectid" to="imd_userproject" link-type="inner" alias="up">
+      <link-entity name="imd_workplan" from="imd_workplanid" to="imd_workplan" link-type="inner" alias="wp">
+        <filter type="and">
+          <condition attribute="imd_workplanid" operator="in">
+            <!-- version ids from the lineage query -->
+            <value>{VERSION_ID_1}</value>
+            <value>{VERSION_ID_2}</value>
+            <value>{VERSION_ID_3}</value>
+            <value>{VERSION_ID_4}</value>
+            <value>{VERSION_ID_5}</value>
+          </condition>
+        </filter>
+      </link-entity>
+    </link-entity>
+  </entity>
+</fetch>

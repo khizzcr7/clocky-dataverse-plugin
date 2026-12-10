@@ -1,0 +1,9 @@
+{
+  "ConnectionReferences": [],
+  "EnvironmentVariables": [
+    {
+      "SchemaName": "imd_tdsynnexapibaseurlwithout",
+      "Value": "https://api-uat.us.tdsynnex.com"
+    }
+  ]
+}

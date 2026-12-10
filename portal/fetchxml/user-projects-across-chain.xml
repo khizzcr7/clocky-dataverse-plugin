@@ -1,0 +1,23 @@
+<fetch version="1.0" output-format="xml-platform" mapping="logical" distinct="false" page="1" paging-cookie="" count="5000">
+  <!-- one query for all user projects on every version in the chain -->
+  <entity name="imd_userproject">
+    <attribute name="imd_userprojectid" />
+    <attribute name="imd_workplan" />
+    <attribute name="imd_user" />
+    <attribute name="imd_externalresource" />
+    <attribute name="imd_resourcetype" />
+    <attribute name="statecode" />
+    <filter type="and">
+      <condition attribute="imd_workplan" operator="in">
+        <!-- version ids from the lineage query -->
+        <value>{VERSION_ID_1}</value>
+        <value>{VERSION_ID_2}</value>
+        <value>{VERSION_ID_3}</value>
+        <value>{VERSION_ID_4}</value>
+        <value>{VERSION_ID_5}</value>
+      </condition>
+      <condition attribute="statecode" operator="eq" value="0" />
+    </filter>
+    <order attribute="imd_workplan" descending="false" />
+  </entity>
+</fetch>

@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.ServiceModel;
 using Microsoft.Xrm.Sdk;
 using Microsoft.Xrm.Sdk.Query;
 
@@ -46,7 +47,8 @@ namespace ClockyPlugin
                    "new_location",
                    "new_clockentrytime",
                    "new_clockinfrom",
-                   "new_clockentrytimes" // Retrieves local time column
+                   "new_clockentrytimes",
+                   "new_clockycomments"
                 )
              );
 
@@ -88,9 +90,6 @@ namespace ClockyPlugin
            ? (DateTime)systemUser["new_clockentrytimes"]
            : clockEntryTime;
 
-         // ============================================================
-         // CHECK APPROVED HALF DAY LEAVE
-         // ============================================================
 
          bool isHalfDayLeave = false;
          bool isFirstHalfLeave = false;
@@ -101,10 +100,10 @@ namespace ClockyPlugin
 
         leaveQuery.Criteria.AddCondition("new_user", ConditionOperator.Equal, userId);
         leaveQuery.Criteria.AddCondition("new_status", ConditionOperator.Equal,
-100000002); // Approved
+100000002);
 
           leaveQuery.Criteria.AddCondition("new_leavedaytype", ConditionOperator.Equal,
-100000001); // Half Day
+100000001);
           leaveQuery.Criteria.AddCondition("new_leavefrom", ConditionOperator.OnOrBefore,
 clockEntryTime.Date);
           leaveQuery.Criteria.AddCondition("new_leaveto", ConditionOperator.OnOrAfter,
@@ -123,11 +122,13 @@ clockEntryTime.Date);
            else
                isSecondHalfLeave = true;
          }
-         // ============================================================
-         // CLOCK IN
-         // ============================================================
          if (officeStatus.Value == 1)
          {
+             // refuse a second clock-in while one is open
+             if (HasOpenEntry(service, userId))
+                 throw new InvalidPluginExecutionException(
+                     "Clock-in failed: this user already has an open clock entry.");
+
              OptionSetValue clockInStatus =
 GetClockInStatus(clockEntryTime,location,isHalfDayLeave,isFirstHalfLeave,isSecondHalfLeave
 );
@@ -140,10 +141,9 @@ GetClockInStatus(clockEntryTime,location,isHalfDayLeave,isFirstHalfLeave,isSecon
            OptionSetValue entryType;
 
            if (clockInFrom == 100000000)
-               entryType = new OptionSetValue(100000001); // Work From Home
+               entryType = new OptionSetValue(100000001);
            else
-               entryType = new OptionSetValue(100000000); // Office Hours
-           // CREATE CLOCK ENTRY
+               entryType = new OptionSetValue(100000000);
            Entity clockEntry = new Entity("imd_clockentry");
 
            clockEntry["imd_employee"] = new EntityReference("systemuser", userId);
@@ -151,19 +151,32 @@ GetClockInStatus(clockEntryTime,location,isHalfDayLeave,isFirstHalfLeave,isSecon
             clockEntry["ownerid"] = new EntityReference("systemuser", userId);
             clockEntry["imd_clockin"] = clockEntryTime;
             clockEntry["new_clockinstatus"] = clockInStatus;
-            clockEntry["new_entrytype"] = entryType;// Entry Day Type
+            clockEntry["new_entrytype"] = entryType;
             if (location == "Pakistan" && isHalfDayLeave)
-                clockEntry["new_entrydaytype"] = new OptionSetValue(100000000); // Half Day
+                clockEntry["new_entrydaytype"] = new OptionSetValue(100000000);
             else
-                clockEntry["new_entrydaytype"] = new OptionSetValue(100000001); // Full Day
+                clockEntry["new_entrydaytype"] = new OptionSetValue(100000001);
             clockEntry["new_clockin"] = localClockEntryTime;
 
-            Guid createdId = service.Create(clockEntry);
+            // hold the user id while this entry is open
+            clockEntry["imd_opensessionkey"] = userId.ToString();
+
+            Guid createdId;
+            try
+            {
+                createdId = service.Create(clockEntry);
+            }
+            catch (FaultException<OrganizationServiceFault> ex)
+            {
+                if (ex.Message != null &&
+                    ex.Message.IndexOf("duplicate", StringComparison.OrdinalIgnoreCase) >= 0)
+                    throw new InvalidPluginExecutionException(
+                        "Clock-in failed: this user already has an open clock entry " +
+                        "(duplicate open session key).");
+                throw;
+            }
             tracingService.Trace("Clock entry created: " + createdId);
 
-            // ========================================================
-            // VIOLATION LOGIC (US)
-            // ========================================================
             if (location == "Chicago" || location == "US")
             {
                 TimeSpan timeOnly = clockEntryTime.TimeOfDay;
@@ -191,13 +204,12 @@ GetClockInStatus(clockEntryTime,location,isHalfDayLeave,isFirstHalfLeave,isSecon
                     violation["new_violationtype"] = violationType;
                     violation["new_halfdayunpaiddeducted"] = violationType.Value == 198380001;
                     violation["new_violatedclockentryid"] = new EntityReference("imd_clockentry",
-createdId); //Clock entry lookup
+createdId);
 
                  Guid violationId = service.Create(violation);
 
                tracingService.Trace(
-                  $"[Violation Created] Id: {violationId}, ClockEntryId: {createdId},
-HalfDayDeducted: {violationType.Value == 198380001}"
+                  $"[Violation Created] Id: {violationId}, ClockEntryId: {createdId}, HalfDayDeducted: {violationType.Value == 198380001}"
                );
 
                 DateTime firstDayOfMonth = new DateTime(clockEntryTime.Year,
@@ -227,24 +239,18 @@ ConditionOperator.LessThan, firstDayNextMonth);
                      updateViolation["new_halfdayunpaiddeducted"] = true;
                      service.Update(updateViolation);
 
-                   tracingService.Trace($"[Escalation] Grace violations exceeded 3,
-HalfDayDeducted set to true on violation {violationId}");
+                   tracingService.Trace($"[Escalation] Grace violations exceeded 3, HalfDayDeducted set to true on violation {violationId}");
                 }
              }
           }
-          // ========================================================
-          // VIOLATION LOGIC (PAKISTAN)
-          // ========================================================
           else if (location == "Pakistan")
 
             {
                 TimeSpan timeOnly = clockEntryTime.TimeOfDay;
 
-                // Grace period starts at 4:01 PM and ends at 4:15 PM
                 TimeSpan graceStart;
                 TimeSpan graceEnd;
 
-                // First Half Leave (Working Second Half)
                 if (isHalfDayLeave && isFirstHalfLeave)
                 {
                     graceStart = new TimeSpan(20, 31, 0);
@@ -252,7 +258,6 @@ HalfDayDeducted set to true on violation {violationId}");
                 }
                 else
                 {
-                    // Full Day OR Second Half Leave
                     graceStart = new TimeSpan(16, 1, 0);
                     graceEnd = new TimeSpan(16, 15, 0);
                 }
@@ -260,10 +265,9 @@ HalfDayDeducted set to true on violation {violationId}");
                 OptionSetValue violationType = null;
 
                 if (timeOnly >= graceStart && timeOnly <= graceEnd)
-                    violationType = new OptionSetValue(198380000); // Grace period used
-Violation
+                    violationType = new OptionSetValue(198380000);
                 else if (timeOnly > graceEnd)
-                   violationType = new OptionSetValue(198380001); // Late After Grace Violation
+                   violationType = new OptionSetValue(198380001);
 
                 tracingService.Trace(
                    $"[Violation Check PK] Time: {timeOnly}, ViolationType: {(violationType == null
@@ -278,13 +282,12 @@ Violation
                     violation["new_violationtype"] = violationType;
                     violation["new_halfdayunpaiddeducted"] = violationType.Value == 198380001;
                     violation["new_violatedclockentryid"] =new EntityReference("imd_clockentry",
-createdId); //Clock Entry Lookup
+createdId);
 
                   Guid violationId = service.Create(violation);
 
                tracingService.Trace(
-                  $"[Violation Created PK] Id: {violationId}, ClockEntryId: {createdId},
-HalfDayDeducted: {violationType.Value == 198380001}"
+                  $"[Violation Created PK] Id: {violationId}, ClockEntryId: {createdId}, HalfDayDeducted: {violationType.Value == 198380001}"
                );
 
                 DateTime firstDayOfMonth = new DateTime(clockEntryTime.Year,
@@ -302,14 +305,12 @@ ConditionOperator.Equal, 198380000);
 ConditionOperator.OnOrAfter, firstDayOfMonth);
                 violationQuery.Criteria.AddCondition("new_violationdate",
 ConditionOperator.LessThan, firstDayNextMonth);
-                // --- NEW LOGIC: Ignore Reconciled Violations ---
                 FilterExpression reconciledFilter = new FilterExpression(LogicalOperator.Or);
                 reconciledFilter.AddCondition("new_isreconciledviolation",
 ConditionOperator.Equal, false);
                 reconciledFilter.AddCondition("new_isreconciledviolation",
 ConditionOperator.Null);
                 violationQuery.Criteria.AddFilter(reconciledFilter);
-                // -----------------------------------------------
 
                  EntityCollection results = service.RetrieveMultiple(violationQuery);
                  int graceCount = results.Entities.Count;
@@ -322,13 +323,12 @@ ConditionOperator.Null);
                      updateViolation["new_halfdayunpaiddeducted"] = true;
                      service.Update(updateViolation);
 
-                   tracingService.Trace($"[Escalation PK] Grace violation count hit
-{graceCount}. HalfDayDeducted set to true on violation {violationId}");
+                   tracingService.Trace($"[Escalation PK] Grace violation count hit {graceCount}. HalfDayDeducted set to true on violation {violationId}");
                 }
 
                }
             }
-            else //If its Canada or any other location; they will be using US timings
+            else
             {
                TimeSpan timeOnly = clockEntryTime.TimeOfDay;
 
@@ -355,13 +355,12 @@ ConditionOperator.Null);
                     violation["new_violationtype"] = violationType;
                     violation["new_halfdayunpaiddeducted"] = violationType.Value == 198380001;
                     violation["new_violatedclockentryid"] = new EntityReference("imd_clockentry",
-createdId); //Clock entry lookup
+createdId);
 
                    Guid violationId = service.Create(violation);
 
                tracingService.Trace(
-                  $"[Violation Created] Id: {violationId}, ClockEntryId: {createdId},
-HalfDayDeducted: {violationType.Value == 198380001}"
+                  $"[Violation Created] Id: {violationId}, ClockEntryId: {createdId}, HalfDayDeducted: {violationType.Value == 198380001}"
                );
 
                 DateTime firstDayOfMonth = new DateTime(clockEntryTime.Year,
@@ -392,17 +391,13 @@ ConditionOperator.LessThan, firstDayNextMonth);
                       updateViolation["new_halfdayunpaiddeducted"] = true;
                       service.Update(updateViolation);
 
-                 tracingService.Trace($"[Escalation] Grace violations exceeded 3,
-HalfDayDeducted set to true on violation {violationId}");
+                 tracingService.Trace($"[Escalation] Grace violations exceeded 3, HalfDayDeducted set to true on violation {violationId}");
                }
              }
           }
           UpdateUserMonthlyViolationCount(service, userId, clockEntryTime, tracingService);
         }
 
-           // ============================================================
-           // CLOCK OUT
-           // ============================================================
            else if (officeStatus.Value == 2)
            {
               QueryExpression query = new QueryExpression("imd_clockentry");
@@ -421,8 +416,7 @@ HalfDayDeducted set to true on violation {violationId}");
                Entity openEntry = results.Entities.First();
 
           OptionSetValue clockOutStatus =
-GetClockOutStatus(clockEntryTime,location,isHalfDayLeave,isFirstHalfLeave,isSecondHalfLeav
-e);
+GetClockOutStatus(clockEntryTime,location,isHalfDayLeave,isFirstHalfLeave,isSecondHalfLeave);
 
                string duration = "0";
 
@@ -439,9 +433,18 @@ e);
                update["new_clockoutstatus"] = clockOutStatus;
                update["new_durationstring"] = duration;
                update["new_clockout"] = localClockEntryTime;
+               // copy the clock-out comment onto the entry
+               if (systemUser.Contains("new_clockycomments"))
+                   update["new_usercomments"] = systemUser["new_clockycomments"];
+               // free the key so the next clock-in can use it
+               update["imd_opensessionkey"] = null;
 
                service.Update(update);
              }
+           }
+           catch (InvalidPluginExecutionException)
+           {
+             throw;
            }
            catch (Exception ex)
            {
@@ -451,39 +454,31 @@ ex);
            }
        }
 
-     // ============================================================
-     // CLOCK IN STATUS
-     // ============================================================
      private OptionSetValue GetClockInStatus(DateTime localTime,string location,bool
 isHalfDayLeave,bool isFirstHalfLeave,bool isSecondHalfLeave)
      {
         TimeSpan time = localTime.TimeOfDay;
 
-    // US Logic
     if (location == "Chicago" || location == "US")
     {
-        if (time < new TimeSpan(8, 0, 0)) return new OptionSetValue(1); // Early
-        if (time <= new TimeSpan(8, 10, 0)) return new OptionSetValue(2); // On Time
-        return new OptionSetValue(3); // Late
+        if (time < new TimeSpan(8, 0, 0)) return new OptionSetValue(1);
+        if (time <= new TimeSpan(8, 10, 0)) return new OptionSetValue(2);
+        return new OptionSetValue(3);
     }
 
-    // Pakistan Logic
-    // Pakistan Logic
     else if (location == "Pakistan")
     {
-       // First Half Leave (Working Second Half)
        if (isHalfDayLeave && isFirstHalfLeave)
        {
            if (time < new TimeSpan(20, 30, 0))
-               return new OptionSetValue(1); // Early
+               return new OptionSetValue(1);
 
           if (time < new TimeSpan(20, 31, 0))
-              return new OptionSetValue(2); // On Time (8:30 only)
+              return new OptionSetValue(2);
 
-          return new OptionSetValue(3); // Late
+          return new OptionSetValue(3);
       }
 
-      // Full Day OR Second Half Leave
       if (time < new TimeSpan(16, 0, 0))
           return new OptionSetValue(1);
 
@@ -492,20 +487,17 @@ isHalfDayLeave,bool isFirstHalfLeave,bool isSecondHalfLeave)
 
        return new OptionSetValue(3);
     }
-    else // For any other location other than US and Pakistan
+    else
     {
-       if (time < new TimeSpan(8, 0, 0)) return new OptionSetValue(1); // Early
-       if (time <= new TimeSpan(8, 10, 0)) return new OptionSetValue(2); // On Time
-       return new OptionSetValue(3); // Late
+       if (time < new TimeSpan(8, 0, 0)) return new OptionSetValue(1);
+       if (time <= new TimeSpan(8, 10, 0)) return new OptionSetValue(2);
+       return new OptionSetValue(3);
     }
 
     return new OptionSetValue(2);
 }
 
-// ============================================================
 
-     // CLOCK OUT STATUS
-     // ============================================================
      private OptionSetValue GetClockOutStatus(DateTime localTime, string location,bool
 isHalfDayLeave,bool isFirstHalfLeave,bool isSecondHalfLeave)
      {
@@ -513,27 +505,24 @@ isHalfDayLeave,bool isFirstHalfLeave,bool isSecondHalfLeave)
 
        if (location == "Chicago" || location == "US")
        {
-           if (time < new TimeSpan(17, 0, 0)) return new OptionSetValue(1); // Early
-           if (time <= new TimeSpan(17, 10, 0)) return new OptionSetValue(2); // On Time
-           return new OptionSetValue(3); // Late
+           if (time < new TimeSpan(17, 0, 0)) return new OptionSetValue(1);
+           if (time <= new TimeSpan(17, 10, 0)) return new OptionSetValue(2);
+           return new OptionSetValue(3);
        }
 
-       // Pakistan Logic
        else if (location == "Pakistan")
        {
-          // Second Half Leave (Working First Half)
           if (isHalfDayLeave && isSecondHalfLeave)
           {
               if (time < new TimeSpan(20, 30, 0))
-                  return new OptionSetValue(1); // Early
+                  return new OptionSetValue(1);
 
              if (time <= new TimeSpan(20, 40, 0))
-                 return new OptionSetValue(2); // On Time
+                 return new OptionSetValue(2);
 
-             return new OptionSetValue(3); // Late
+             return new OptionSetValue(3);
          }
 
-         // Full Day OR First Half Leave
          if (time > new TimeSpan(12, 0, 0) || time < new TimeSpan(1, 0, 0))
              return new OptionSetValue(1);
 
@@ -542,18 +531,25 @@ isHalfDayLeave,bool isFirstHalfLeave,bool isSecondHalfLeave)
 
          return new OptionSetValue(3);
        }
-       else // For any other Loc other than US and Pak
+       else
        {
-          if (time < new TimeSpan(17, 0, 0)) return new OptionSetValue(1); // Early
-          if (time <= new TimeSpan(17, 10, 0)) return new OptionSetValue(2); // On Time
-          return new OptionSetValue(3); // Late
+          if (time < new TimeSpan(17, 0, 0)) return new OptionSetValue(1);
+          if (time <= new TimeSpan(17, 10, 0)) return new OptionSetValue(2);
+          return new OptionSetValue(3);
        }
 
         return new OptionSetValue(2);
      }
-     // ============================================================
-     // UPDATE MONTHLY VIOLATION COUNT ON SYSTEMUSER
-     // ============================================================
+     // true if this user has an entry with no clock-out yet
+     private bool HasOpenEntry(IOrganizationService service, Guid userId)
+     {
+         var query = new QueryExpression("imd_clockentry");
+         query.ColumnSet = new ColumnSet("imd_clockentryid");
+         query.Criteria.AddCondition("imd_employee", ConditionOperator.Equal, userId);
+         query.Criteria.AddCondition("imd_clockout", ConditionOperator.Null);
+         return service.RetrieveMultiple(query).Entities.Count > 0;
+     }
+
      private void UpdateUserMonthlyViolationCount(IOrganizationService service, Guid userId,
 DateTime clockEntryTime, ITracingService tracingService)
      {
@@ -565,13 +561,12 @@ clockEntryTime.Month, 1);
         countQuery.ColumnSet = new ColumnSet(false);
         countQuery.Criteria.AddCondition("new_userid", ConditionOperator.Equal, userId);
         countQuery.Criteria.AddCondition("new_violationtype", ConditionOperator.Equal,
-198380000); // Grace Period Use
+198380000);
         countQuery.Criteria.AddCondition("new_violationdate", ConditionOperator.OnOrAfter,
 firstDayOfMonth);
         countQuery.Criteria.AddCondition("new_violationdate", ConditionOperator.LessThan,
 firstDayNextMonth);
 
-          // Ignore Reconciled
           FilterExpression reconciledFilter = new FilterExpression(LogicalOperator.Or);
           reconciledFilter.AddCondition("new_isreconciledviolation", ConditionOperator.Equal,
 false);
@@ -585,8 +580,7 @@ false);
           updateUser["new_currentmonthlyviolationcount"] = currentMonthCount;
           service.Update(updateUser);
 
-      tracingService.Trace($"[User Count Update] Reset/Updated
-new_currentmonthlyviolationcount to {currentMonthCount} for user {userId}");
+      tracingService.Trace($"[User Count Update] Reset/Updated new_currentmonthlyviolationcount to {currentMonthCount} for user {userId}");
     }
   }
 }

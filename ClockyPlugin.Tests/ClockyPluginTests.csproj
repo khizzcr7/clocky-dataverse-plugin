@@ -9,7 +9,8 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.CrmSdk.CoreAssemblies" Version="9.0.2.53" />
-    <PackageReference Include="FakeXrmEasy" Version="2.7.2" />
+    <!-- FakeXrmEasy 2.7.2 is not published, 2.7.0 is the closest published 2.7.x -->
+    <PackageReference Include="FakeXrmEasy.v9" Version="2.7.0" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
     <PackageReference Include="xunit" Version="2.9.2" />
     <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
